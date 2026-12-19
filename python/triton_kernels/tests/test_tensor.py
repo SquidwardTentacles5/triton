@@ -790,6 +790,28 @@ def test_make_bitmatrix_metadata(n_rows, n_cols, k):
     assert_equal(metadata_tri.col_sorted_indx, metadata_ref.col_sorted_indx)
 
 
+@pytest.mark.parametrize("layout_kind", ["sliced", "transposed"])
+def test_make_bitmatrix_metadata_noncontiguous_nonzero_indx(layout_kind):
+    device = "cuda"
+    torch.manual_seed(0)
+    n_rows, n_cols, k = 128, 32, 4
+    full_indx = torch.rand(n_rows, n_cols, device=device).argsort(dim=1).int()
+    if layout_kind == "sliced":
+        indx = full_indx[:, :k]
+    else:
+        indx = full_indx[:, :k].contiguous().t().contiguous().t()
+    assert not indx.is_contiguous()
+    rows = torch.arange(n_rows, device=device).unsqueeze(1).expand_as(indx)
+    bitmask_data = torch.zeros((n_rows, (n_cols + 31) // 32), dtype=torch.int32, device=device)
+    bitmask_data.index_put_((rows, indx // 32), 1 << (indx % 32), accumulate=True)
+    bitmask = wrap_torch_tensor(bitmask_data.view(torch.uint32), dtype=BIT, shape=(n_rows, n_cols))
+    metadata_tri = make_bitmatrix_metadata(indx, bitmask)
+    metadata_ref = make_bitmatrix_metadata_torch(indx, bitmask)
+    assert_equal(metadata_tri.col_sum, metadata_ref.col_sum)
+    assert_equal(metadata_tri.row_sorted_indx, metadata_ref.row_sorted_indx)
+    assert_equal(metadata_tri.col_sorted_indx, metadata_ref.col_sorted_indx)
+
+
 @triton.jit(debug=True)
 def _keyed_add_scan_kernel(In, Out, BLOCK: tl.constexpr):
     offs = tl.arange(0, BLOCK)

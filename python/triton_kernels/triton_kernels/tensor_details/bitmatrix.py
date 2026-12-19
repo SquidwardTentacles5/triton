@@ -41,8 +41,9 @@ def _keyed_add(x, y):
 
 
 @triton.jit
-def _bitmatrix_metadata_compute_stage2(ColSortedIndx, RowSortedIndx, NonzeroIndx, n_tokens, ColPartialSum, stride_pm,
-                                       stride_pn, ColOffs, TOKS_PER_ROW: tl.constexpr, BLOCK_PER_TOK: tl.constexpr):
+def _bitmatrix_metadata_compute_stage2(ColSortedIndx, RowSortedIndx, NonzeroIndx, stride_nm, stride_nk, n_tokens,
+                                       ColPartialSum, stride_pm, stride_pn, ColOffs, TOKS_PER_ROW: tl.constexpr,
+                                       BLOCK_PER_TOK: tl.constexpr):
     BLOCK_SIZE_ACT: tl.constexpr = BLOCK_PER_TOK * TOKS_PER_ROW
     BLOCK_SIZE: tl.constexpr = triton.next_power_of_2(BLOCK_SIZE_ACT)
     tl.static_assert(BLOCK_SIZE <= 32768)
@@ -54,7 +55,10 @@ def _bitmatrix_metadata_compute_stage2(ColSortedIndx, RowSortedIndx, NonzeroIndx
     offs_local = tl.arange(0, BLOCK_SIZE)
     offs_global = pid_m * BLOCK_SIZE_ACT + offs_local
     mask = (offs_local < BLOCK_SIZE_ACT) & (offs_global < nonzero_indx_size)
-    col_indx = tl.load(NonzeroIndx + offs_global, mask=mask, other=-1).to(tl.uint32)
+    offs_row = pid_m * BLOCK_PER_TOK + offs_local // TOKS_PER_ROW
+    offs_col = offs_local % TOKS_PER_ROW
+    col_indx = tl.load(NonzeroIndx + offs_row.to(tl.int64) * stride_nm + offs_col.to(tl.int64) * stride_nk, mask=mask,
+                       other=-1).to(tl.uint32)
     # stable-sort by columns index
     kv_pairs = ((col_indx << 16) | offs_local).to(tl.uint32)
     kv_pairs = tl.sort(kv_pairs, 0)
@@ -139,8 +143,8 @@ def make_bitmatrix_metadata(nonzero_indx, bitmatrix):
     compute_grid = (cdiv(bitmatrix.shape_max[0], PARTIAL_BLOCK_M), )
     _bitmatrix_metadata_compute_stage2[compute_grid](
         col_sorted_indx, row_sorted_indx,  # outputs
-        nonzero_indx, bitmatrix.shape[0], col_partial_sum, col_partial_sum.stride(0),
-        col_partial_sum.stride(1),  # inputs
+        nonzero_indx, nonzero_indx.stride(0), nonzero_indx.stride(1), bitmatrix.shape[0], col_partial_sum,
+        col_partial_sum.stride(0), col_partial_sum.stride(1),  # inputs
         col_offs,  #
         TOKS_PER_ROW=toks_per_row, BLOCK_PER_TOK=PARTIAL_BLOCK_M,  #
     )
